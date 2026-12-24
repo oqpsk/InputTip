@@ -3,10 +3,10 @@
 currentState := "EN"
 lastInputState := "", lastExportState := ""
 leaveDelay := var.pollInterval + 500
-hasTitleChange := 1, hasClassChange := 1, hasProcessChange := 1
+hasTitleChange := 1, hasClassChange := 1, hasProcessChange := 1, hasWindowChange := 1
 exePid := "", exeProcess := "", exeTitle := "", exeClass := "", exeControl := ""
-lastProcess := "", lastTitle := "", lastClass := "", lastControl := ""
-hasProcessChange := "", hasTitleChange := "", hasClassChange := "", hasControlClassChange := ""
+lastProcess := "", lastTitle := "", lastClass := "", lastControl := "", lastHwnd := 0, lastPid := ""
+hasProcessChange := "", hasTitleChange := "", hasClassChange := "", hasControlClassChange := "", hasWindowChange := ""
 lastCaretSymbol := "", lastCursorSymbol := "", lastCursor := "", lastBorderState := ""
 hwnd := 0, exeMaximized := "", exeFullscreen := "", exeNormal := ""
 
@@ -88,32 +88,42 @@ if isJAB {
 } else {
     loop {
         Sleep(var.pollInterval)
-        if A_TimeIdle > leaveDelay
+        try JevControl.Pump(getForegroundHwnd())
+        if A_TimeIdle > leaveDelay && !(var.jevControlEnabled && (JevControl.wanted || JevControl.DisplayState(currentState) != lastInputState))
             continue
 
         if var._paused {
             lastCaretSymbol := "", lastCursorSymbol := "", lastCursor := ""
             lastTitle := "", lastClass := "", lastProcess := "", lastControl := ""
+            lastHwnd := 0, lastPid := ""
             continue
         }
 
         needShow := var.caretSymbolType
         try {
-            hwnd := WinExist("A")
-            exePid := WinGetPID("A")
-            exeProcess := ProcessGetName(exePid)
-            exeTitle := WinGetTitle("A")
-            exeClass := WinGetClass("A")
-            exeControl := ""
-            if focusHwnd := getFocusedHwnd()
-                try exeControl := WinGetClass(focusHwnd)
+            identity := readForegroundIdentity()
+            hwnd := identity.hwnd
+            exePid := identity.pid
+            exeProcess := identity.process
+            exeTitle := identity.title
+            exeClass := identity.class
+            exeControl := identity.control
+
+            ; Fullscreen/DirectX switches can briefly report no foreground window.
+            ; Keep the previous identity so the next successful read still retriggers.
+            if !hwnd || exeProcess == "" {
+                hideCaretSymbol()
+                needShow := 0
+                continue
+            }
 
             if var.borderActive || var.overlayActive {
-                exeMaximized := WinGetMinMax("A") == 1
+                exeMaximized := WinGetMinMax(hwnd) == 1
                 exeFullscreen := isFullscreen(hwnd)
                 exeNormal := !exeMaximized && !exeFullscreen
             }
 
+            hasWindowChange := lastHwnd != hwnd || lastPid != exePid
             hasProcessChange := lastProcess != exeProcess
             hasTitleChange := lastTitle != exeTitle
             hasClassChange := lastClass != exeClass
@@ -122,15 +132,38 @@ if isJAB {
             if hasProcessChange
                 initMonitor()
 
-            if hasControlClassChange || hasTitleChange || hasClassChange || hasProcessChange {
+            if hasWindowChange || hasControlClassChange || hasTitleChange || hasClassChange || hasProcessChange {
                 if var.caretSymbolType && exePid != appPid && (matchWindowDisplay(var.WindowCaretSymbolRule["hide"]) || !matchWindowDisplay(var.WindowCaretSymbolRule["show"]))
                     hideCaretSymbol(), needShow := 0
 
-                WinWaitActive(exeTitle " ahk_exe " exeProcess, , 3)
+                if !waitForForegroundHwnd(hwnd, 400) {
+                    hideCaretSymbol()
+                    needShow := 0
+                    continue
+                }
+
+                identity := readForegroundIdentity()
+                if identity.hwnd != hwnd || identity.process == "" {
+                    hideCaretSymbol()
+                    needShow := 0
+                    continue
+                }
+                exePid := identity.pid
+                exeProcess := identity.process
+                exeTitle := identity.title
+                exeClass := identity.class
+                exeControl := identity.control
+                hasWindowChange := lastHwnd != hwnd || lastPid != exePid
+                hasProcessChange := lastProcess != exeProcess
+                hasTitleChange := lastTitle != exeTitle
+                hasClassChange := lastClass != exeClass
+                hasControlClassChange := lastControl != exeControl
 
                 lastCaretSymbol := ""
                 lastCursorSymbol := ""
                 lastCursor := ""
+                lastHwnd := hwnd
+                lastPid := exePid
                 lastProcess := exeProcess
                 lastTitle := exeTitle
                 lastClass := exeClass
@@ -235,7 +268,8 @@ if isJAB {
 
         loadCursor(currentState)
         if var.overlayActive {
-            if currentState != lastInputState || (var.overlayReshowOnTitleChange && hasTitleChange) || (var.overlayReshowOnClassChange && hasClassChange) || (var.overlayReshowOnProcessChange && hasProcessChange) {
+            overlayState := JevControl.DisplayState(currentState)
+            if overlayState != lastInputState || (var.overlayReshowOnTitleChange && hasTitleChange) || (var.overlayReshowOnClassChange && hasClassChange) || (var.overlayReshowOnProcessChange && hasProcessChange) {
                 if (!var.overlayShowOnMaximized && exeMaximized) || (!var.overlayShowOnFullscreen && exeFullscreen) || (!var.overlayShowOnNormal && exeNormal) {
                     hideOverlay()
                 } else {
@@ -248,7 +282,7 @@ if isJAB {
                             showOverlay(currentState)
                     }
                 }
-                lastInputState := currentState
+                lastInputState := overlayState
             }
         }
 
