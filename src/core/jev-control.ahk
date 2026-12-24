@@ -179,30 +179,56 @@ class JevPipeRequest {
 }
 
 class JevStateCache {
-    hwnd := 0, at := 0, mode := ""
-    Clear() => this.mode := ""
+    hwnd := 0, at := 0, mode := "", known := false, context := ""
+    static maxAge := 1500
+    Clear() {
+        this.hwnd := 0, this.at := 0, this.mode := "", this.known := false, this.context := ""
+    }
     Accept(reply, hwnd, now) {
-        this.Clear()
         try {
-            if Type(reply["v"]) != "Integer" || reply["v"] != 1 || reply["result"] != "ok" || Type(reply["state"]["valid"]) != "Integer" || reply["state"]["valid"] != 1 || jevNormalizeHwnd(reply["target"]["hwnd"]) != jevNormalizeHwnd(hwnd)
+            if this.hwnd && jevNormalizeHwnd(this.hwnd) != jevNormalizeHwnd(hwnd)
+                this.Clear()
+            if Type(reply["v"]) != "Integer" || reply["v"] != 1 || jevNormalizeHwnd(reply["target"]["hwnd"]) != jevNormalizeHwnd(hwnd)
                 return false
-            mode := reply["state"]["mode"]
-            if mode != "ascii" && mode != "zh_hans" && mode != "zh_hant"
+            result := reply["result"]
+            if result == "not_active" {
+                this.Clear()
                 return false
-            this.mode := mode, this.hwnd := hwnd, this.at := now
-            return true
+            }
+            target := reply["target"]
+            context := target.Get("pid", 0) ":" target.Get("tid", 0) ":" target.Get("focus_hwnd", 0) ":" reply.Get("focus_serial", 0)
+            if this.context != "" && this.context != context
+                this.mode := ""
+            this.context := context
+            if reply.Get("jev", Map()).Get("active", false) {
+                this.known := true
+                this.hwnd := jevNormalizeHwnd(hwnd)
+            }
+            if result == "ok" {
+                state := reply.Get("state", Map())
+                mode := state.Get("mode", "")
+                if state.Get("valid", 0) == 1 && (mode == "ascii" || mode == "zh_hans" || mode == "zh_hant") {
+                    this.mode := mode, this.hwnd := jevNormalizeHwnd(hwnd), this.at := now, this.known := true
+                    return true
+                }
+            } else if result == "busy" && (reply.Get("reason", "") == "session_locked" || reply.Get("reason", "") == "timeout")
+                return false
+            this.mode := ""
+            return false
         }
         return false
     }
     State(base, hwnd, now) {
-        if (base != "CN" && base != "EN") || jevNormalizeHwnd(this.hwnd) != jevNormalizeHwnd(hwnd) || now - this.at > 600 || now < this.at
+        if (base != "CN" && base != "EN") || jevNormalizeHwnd(this.hwnd) != jevNormalizeHwnd(hwnd) || !this.known
             return base
+        if now - this.at > JevStateCache.maxAge || now < this.at
+            return ""
         switch this.mode {
             case "ascii": return "EN"
             case "zh_hans": return "CN_S"
             case "zh_hant": return "CN_T"
         }
-        return base
+        return ""
     }
 }
 
@@ -358,16 +384,18 @@ class JevControl {
                 this.serverPID := request.serverPID, this.pendingID := 0, this.cancelID := 0
             }
             if !request.aborted && request.hwnd == hwnd && enabled {
-                this.cache.Clear()
                 try {
                     reply := JevJSON.Parse(request.reply)
                     if reply["v"] == 1 && reply["request_id"] == request.id && reply["op"] == request.op {
                         this.lastResult := reply["result"]
-                        this.cache.Accept(reply, hwnd, jevTick())
+                        if request.op == "query" || request.op == "set"
+                            this.cache.Accept(reply, hwnd, jevTick())
                         if request.op == "set" {
-                            this.wanted := 0
-                            if reply["result"] == "pending"
-                                this.pendingID := reply["pending"]["id"]
+                            if reply["result"] == "ok" || reply["result"] == "pending" {
+                                this.wanted := 0
+                                if reply["result"] == "pending"
+                                    this.pendingID := reply["pending"]["id"]
+                            }
                         } else if request.op == "query" && this.wanted {
                             this.TrySet(reply, hwnd)
                         }
