@@ -275,11 +275,11 @@ if isJAB {
                 } else {
                     switch var.overlayShowMode {
                         case "blacklist":
-                            (exePid != appPid && matchWindowDisplay(var.WindowOverlayRule["hide"])) ? hideOverlay() : showOverlay(currentState)
+                            (exePid != appPid && matchWindowDisplay(var.WindowOverlayRule["hide"])) ? hideOverlay() : showOverlay(overlayState, true)
                         case "whitelist":
-                            (exePid != appPid && !matchWindowDisplay(var.WindowOverlayRule["show"])) ? hideOverlay() : showOverlay(currentState)
+                            (exePid != appPid && !matchWindowDisplay(var.WindowOverlayRule["show"])) ? hideOverlay() : showOverlay(overlayState, true)
                         default:
-                            showOverlay(currentState)
+                            showOverlay(overlayState, true)
                     }
                 }
                 lastInputState := overlayState

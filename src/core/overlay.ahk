@@ -12,11 +12,12 @@ hideOverlay() {
     }
 }
 
-showOverlay(state) {
-    state := JevControl.DisplayState(state)
+showOverlay(state, resolved := false) {
+    if !resolved
+        state := JevControl.DisplayState(state)
     hideOverlay()
 
-    if var.%"overlayText" state% == ""
+    if state == "" || var.%"overlayText" state% == ""
         return
 
     Ypos := var.%"overlayOffsetY" state%
