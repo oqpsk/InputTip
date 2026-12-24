@@ -71,7 +71,13 @@ exeProcess := "FixtureEditor.exe"
 triggers := returnTriggers()
 assert(triggers.Length == 1 && triggers[1] == "setChineseScriptSimplified", "other process uses simplified fallback")
 hasProcessChange := false
+hasWindowChange := false
 assert(returnTriggers().Length == 0, "no unconditional polling spam")
+hasWindowChange := true
+exeProcess := "FixtureGame.exe"
+triggers := returnTriggers()
+assert(arrJoin(triggers, "|") ~= "setChineseScriptTraditional", "same-process hwnd change retriggers window rules")
+hasWindowChange := false
 loadConfig()
 parseWindowRule()
 assert(var.WindowRule["setChineseScriptTraditional"].Has("FixtureGame.exe"), "rules survive second reload")

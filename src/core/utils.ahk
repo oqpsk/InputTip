@@ -174,6 +174,58 @@ getFocusedHwnd(hwnd := 0) {
     return hwnd
 }
 
+normalizeHwnd(hwnd) {
+    try {
+        if !hwnd
+            return 0
+        return Integer(hwnd) & 0xFFFFFFFF
+    }
+    return 0
+}
+
+getForegroundHwnd() {
+    hwnd := 0
+    try hwnd := DllCall("user32\GetForegroundWindow", "ptr")
+    if !hwnd {
+        try hwnd := WinExist("A")
+    }
+    return normalizeHwnd(hwnd)
+}
+
+readForegroundIdentity() {
+    info := { hwnd: 0, pid: 0, process: "", title: "", class: "", control: "" }
+    hwnd := getForegroundHwnd()
+    if !hwnd
+        return info
+
+    info.hwnd := hwnd
+    try info.pid := WinGetPID(hwnd)
+    try info.process := info.pid ? ProcessGetName(info.pid) : ""
+    try info.title := WinGetTitle(hwnd)
+    try info.class := WinGetClass(hwnd)
+    if focusHwnd := getFocusedHwnd()
+        try info.control := WinGetClass(focusHwnd)
+    return info
+}
+
+waitForForegroundHwnd(hwnd, timeoutMs := 400) {
+    hwnd := normalizeHwnd(hwnd)
+    if !hwnd
+        return 0
+    deadline := A_TickCount + timeoutMs
+    loop {
+        if getForegroundHwnd() == hwnd
+            return 1
+        if A_TickCount >= deadline
+            return 0
+        Sleep(20)
+    }
+}
+
+shouldRunUnconditionalWindowRules(processChanged, windowChanged := 0) {
+    return processChanged || windowChanged
+}
+
 getWinPhysicalRect(hwnd := WinExist("A")) {
     rc := Buffer(16, 0)
     if !DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 9, "Ptr", rc, "UInt", 16) {

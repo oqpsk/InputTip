@@ -184,7 +184,7 @@ class JevStateCache {
     Accept(reply, hwnd, now) {
         this.Clear()
         try {
-            if Type(reply["v"]) != "Integer" || reply["v"] != 1 || reply["result"] != "ok" || Type(reply["state"]["valid"]) != "Integer" || reply["state"]["valid"] != 1 || reply["target"]["hwnd"] != hwnd
+            if Type(reply["v"]) != "Integer" || reply["v"] != 1 || reply["result"] != "ok" || Type(reply["state"]["valid"]) != "Integer" || reply["state"]["valid"] != 1 || jevNormalizeHwnd(reply["target"]["hwnd"]) != jevNormalizeHwnd(hwnd)
                 return false
             mode := reply["state"]["mode"]
             if mode != "ascii" && mode != "zh_hans" && mode != "zh_hant"
@@ -195,7 +195,7 @@ class JevStateCache {
         return false
     }
     State(base, hwnd, now) {
-        if (base != "CN" && base != "EN") || this.hwnd != hwnd || now - this.at > 600 || now < this.at
+        if (base != "CN" && base != "EN") || jevNormalizeHwnd(this.hwnd) != jevNormalizeHwnd(hwnd) || now - this.at > 600 || now < this.at
             return base
         switch this.mode {
             case "ascii": return "EN"
@@ -204,6 +204,41 @@ class JevStateCache {
         }
         return base
     }
+}
+
+jevNormalizeHwnd(hwnd) {
+    try {
+        if !hwnd
+            return 0
+        return Integer(hwnd) & 0xFFFFFFFF
+    }
+    return 0
+}
+
+jevKeepWanted(wanted, hwnd, now, currentProcess := "") {
+    if !wanted
+        return false
+    if now >= wanted.until
+        return false
+    hwnd := jevNormalizeHwnd(hwnd)
+    if hwnd && hwnd == wanted.hwnd
+        return true
+    if hwnd && wanted.HasOwnProp("process") && wanted.process && currentProcess == wanted.process
+        return true
+    if !hwnd && wanted.HasOwnProp("missingUntil") && now < wanted.missingUntil
+        return true
+    return false
+}
+
+jevForegroundProcess(hwnd) {
+    hwnd := jevNormalizeHwnd(hwnd)
+    if !hwnd
+        return ""
+    try {
+        pid := WinGetPID(hwnd)
+        return pid ? ProcessGetName(pid) : ""
+    }
+    return ""
 }
 
 class JevControl {
@@ -232,19 +267,31 @@ class JevControl {
         }
         if matchWindowRules(var.WindowRule["ignoreKeyboardSwitch"]).Length || matchWindowRules(var.WindowRule["ignoreStateSwitch"]).Length
             return
-        hwnd := WinExist("A") & 0xFFFFFFFF
+        hwnd := 0
+        try hwnd := getForegroundHwnd()
+        if !hwnd
+            hwnd := jevNormalizeHwnd(WinExist("A"))
         if !hwnd
             return
         this.CancelTarget()
         if this.inflight
             this.inflight.Cancel()
         this.hwnd := hwnd, this.cache.Clear()
-        this.wanted := {hwnd: hwnd, mode: mode, until: jevTick() + 10000, openAt: 0, epoch: this.epoch}
+        now := jevTick()
+        ; Games and borderless/fullscreen windows often need longer than a chat
+        ; box to expose a TSF document. Keep retrying while this window stays
+        ; focused, and tolerate brief foreground loss during the switch.
+        this.wanted := {hwnd: hwnd, mode: mode, until: now + 60000, openAt: 0, epoch: this.epoch, process: jevForegroundProcess(hwnd), missingUntil: now + 750}
         ; Uses InputTip's existing per-window language switch. It cannot select
         ; a particular Chinese TSF profile; the pipe must confirm Jev afterward.
-        if (IME.GetKeyboardLayout(IME.GetFocusedWindow()) & 0xFF) != 0x04
-            IME.SwitchKeyboard("CN")
+        this.EnsureChineseKeyboard()
         this.nextPoll := 0
+    }
+    static EnsureChineseKeyboard() {
+        try {
+            if (IME.GetKeyboardLayout(IME.GetFocusedWindow()) & 0xFF) != 0x04
+                IME.SwitchKeyboard("CN")
+        }
     }
     static CancelTarget() {
         this.wanted := 0
@@ -268,27 +315,40 @@ class JevControl {
     }
     static Pump(hwnd) {
         enabled := var.jevControlEnabled && !var._paused
-        hwnd &= 0xFFFFFFFF
+        hwnd := jevNormalizeHwnd(hwnd)
+        now := jevTick()
+        currentProcess := hwnd ? jevForegroundProcess(hwnd) : ""
         if this.epoch != this.seenEpoch {
             this.seenEpoch := this.epoch, this.cache.Clear(), this.nextPoll := 0
-            if this.inflight && this.inflight.epoch != this.epoch {
+            ; Extra foreground events on the same window are common for games.
+            ; Only drop in-flight work when the foreground target actually left.
+            if this.inflight && this.inflight.hwnd != hwnd && !(this.wanted && jevKeepWanted(this.wanted, hwnd, now, currentProcess)) {
                 if this.inflight.op == "set"
                     this.cancelHwnd := this.inflight.hwnd
                 this.inflight.Cancel()
             }
         }
         if hwnd != this.hwnd {
-            this.hwnd := hwnd, this.cache.Clear(), this.CancelTarget(), this.nextPoll := 0
-            if this.inflight
-                this.inflight.Cancel()
+            keepWanted := this.wanted && jevKeepWanted(this.wanted, hwnd, now, currentProcess)
+            this.hwnd := hwnd, this.cache.Clear(), this.nextPoll := 0
+            if keepWanted {
+                if hwnd
+                    this.wanted.hwnd := hwnd, this.wanted.missingUntil := now + 750
+            } else {
+                this.CancelTarget()
+                if this.inflight
+                    this.inflight.Cancel()
+            }
         }
         if !enabled {
             this.cache.Clear(), this.CancelTarget()
             if this.inflight && this.inflight.op != "cancel"
                 this.inflight.Cancel()
         }
-        if this.wanted && (this.wanted.hwnd != hwnd || this.wanted.epoch != this.epoch || jevTick() >= this.wanted.until)
+        if this.wanted && !jevKeepWanted(this.wanted, hwnd, now, currentProcess)
             this.CancelTarget()
+        if this.wanted && hwnd
+            this.EnsureChineseKeyboard()
         if this.inflight {
             if !this.inflight.Poll()
                 return
@@ -297,7 +357,7 @@ class JevControl {
             if request.serverPID && request.serverPID != this.serverPID {
                 this.serverPID := request.serverPID, this.pendingID := 0, this.cancelID := 0
             }
-            if !request.aborted && request.hwnd == hwnd && request.epoch == this.epoch && enabled {
+            if !request.aborted && request.hwnd == hwnd && enabled {
                 this.cache.Clear()
                 try {
                     reply := JevJSON.Parse(request.reply)
@@ -327,11 +387,16 @@ class JevControl {
         }
     }
     static TrySet(reply, hwnd) {
-        if !this.wanted || this.wanted.hwnd != hwnd || reply["target"]["hwnd"] != hwnd || !reply["jev"]["active"]
+        hwnd := jevNormalizeHwnd(hwnd)
+        if !this.wanted || this.wanted.hwnd != hwnd || jevNormalizeHwnd(reply["target"]["hwnd"]) != hwnd || !reply["jev"]["active"]
             return
         if !reply["jev"]["keyboard_open"] {
             if reply["jev"]["thread_focus"] && reply["jev"]["document_focus"] && !reply["jev"]["input_disabled"] && jevTick() - this.wanted.openAt >= 500 {
-                if (WinExist("A") & 0xFFFFFFFF) == hwnd {
+                foreground := 0
+                try foreground := getForegroundHwnd()
+                if !foreground
+                    foreground := jevNormalizeHwnd(WinExist("A"))
+                if foreground == hwnd {
                     IME.SetOpenStatus(true, IME.GetFocusedWindow())
                     this.wanted.openAt := jevTick()
                 }
@@ -343,7 +408,11 @@ class JevControl {
     static DisplayState(base) {
         if !var.jevControlEnabled || var._paused
             return base
-        return this.cache.State(base, WinExist("A") & 0xFFFFFFFF, jevTick())
+        hwnd := 0
+        try hwnd := getForegroundHwnd()
+        if !hwnd
+            hwnd := jevNormalizeHwnd(WinExist("A"))
+        return this.cache.State(base, hwnd, jevTick())
     }
 }
 
