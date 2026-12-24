@@ -52,12 +52,16 @@ loop {
         throw Error("Pump did not finish query/set/confirm")
     Sleep(1)
 }
-; A rapid away/back must discard a queued target even with the same HWND.
-FixtureControl.wanted := {hwnd: 65552, mode: "zh_hant", until: jevTick() + 5000, epoch: FixtureControl.epoch}
+; Extra foreground events on the same HWND must not drop a still-valid target.
+FixtureControl.wanted := {hwnd: 65552, mode: "zh_hant", until: jevTick() + 5000, epoch: FixtureControl.epoch, process: "", missingUntil: jevTick() + 750}
 FixtureControl.FocusChanged(), FixtureControl.FocusChanged()
 FixtureControl.Pump(65552)
+if !FixtureControl.wanted
+    throw Error("Same-window focus events cancelled a queued target")
+; Leaving for another window still cancels the queued target.
+FixtureControl.Pump(65553)
 if FixtureControl.wanted
-    throw Error("Focus epoch resurrected a queued target")
+    throw Error("Foreground change to another window kept a queued target")
 FileAppend("PASS: real AHK/Go pipe query, set, idempotence, 25 polls and asynchronous cancellation`n", "*")
 FileAppend("PASS: InputTip pump query/set confirmation and away/back cancellation`n", "*")
 ExitApp(0)

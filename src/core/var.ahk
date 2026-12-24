@@ -653,7 +653,9 @@ matchWindowRules(triggerMap) {
             continue
         result.Push(rule)
     }
-    if hasProcessChange {
+    windowChanged := 0
+    try windowChanged := hasWindowChange
+    if shouldRunUnconditionalWindowRules(hasProcessChange, windowChanged) {
         for t, rule in bestUnconditionalByTrigger {
             if bestConditionalByTrigger.Has(t)
                 continue

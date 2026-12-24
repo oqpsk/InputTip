@@ -32,6 +32,17 @@ for mode, state in Map("ascii", "EN", "zh_hans", "CN_S", "zh_hant", "CN_T") {
     assert(!cache.Accept(reply, 123, 1000) && cache.State("CN", 123, 1100) == "CN", "invalid clears old state")
 }
 assert(jevOverlayStates().Length == 8, "overlay states remain separate")
+assert(jevNormalizeHwnd(0x1FFFFFFFF) == 0xFFFFFFFF, "HWND is normalized to 32 bits")
+wanted := {hwnd: 100, mode: "zh_hant", until: 5000, process: "FixtureGame.exe", missingUntil: 1750}
+assert(jevKeepWanted(wanted, 100, 1200, "FixtureGame.exe"), "same hwnd keeps Jev target")
+assert(jevKeepWanted(wanted, 0, 1500, ""), "brief missing foreground keeps Jev target")
+assert(!jevKeepWanted(wanted, 0, 1800, ""), "expired missing-foreground grace cancels")
+assert(jevKeepWanted(wanted, 200, 1200, "FixtureGame.exe"), "same process hwnd recreation keeps target")
+assert(!jevKeepWanted(wanted, 200, 1200, "Other.exe"), "different process cancels target")
+assert(!jevKeepWanted(wanted, 100, 5000, "FixtureGame.exe"), "deadline cancels target")
+reply := JevJSON.Parse('{"v":1,"result":"ok","target":{"hwnd":4294967396},"state":{"valid":true,"mode":"zh_hant"}}')
+assert(cache.Accept(reply, 100, 1000), "accept HWND with high bits")
+assert(cache.State("CN", 100, 1100) == "CN_T", "normalized HWND still maps traditional")
 request := JevPipeRequest("\\.\pipe\InputTip-missing-test-" DllCall("GetCurrentProcessId"), '{}', 50)
 assert(request.Poll() && request.reply == "", "missing pipe fails without blocking")
 FileAppend("PASS: " checks " Jev parser/cache/client checks`n", "*")
